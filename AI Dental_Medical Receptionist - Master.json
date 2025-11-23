@@ -1,0 +1,419 @@
+{
+  "name": "AI Dental/Medical Receptionist - Master",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "retell-events",
+        "authentication": "headerAuth",
+        "options": {
+          "rawBody": true,
+          "responseData": "allEntries"
+        }
+      },
+      "id": "848daf51-372b-4b4c-a6f8-3c8752bd21d2",
+      "name": "Retell Webhook Receiver",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        0,
+        208
+      ],
+      "webhookId": "24c3d88b-f414-45f5-87ba-87e36c6251a0"
+    },
+    {
+      "parameters": {
+        "fallbackOutput": "extra"
+      },
+      "id": "2cf1255f-afe5-4d44-a616-2bb4ab5dd108",
+      "name": "Route Event Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 1,
+      "position": [
+        208,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Call Started Event Handler\nconst callData = items[0].json;\n\n// Log call start for analytics\nconst callLog = {\n  call_id: callData.call_id,\n  phone_number: callData.from_number,\n  start_time: new Date().toISOString(),\n  call_type: 'inbound',\n  practice_name: $node[\"Global Data\"].json.practice_name || 'Smile Dental',\n  agent_name: 'Sarah'\n};\n\n// Initialize conversation context\nconst context = {\n  call_id: callData.call_id,\n  caller_number: callData.from_number,\n  is_new_patient: null,\n  patient_id: null,\n  appointment_type: null,\n  insurance_carrier: null,\n  emergency_level: 0\n};\n\n// Prepare greeting based on time of day\nconst hour = new Date().getHours();\nlet greeting = 'Good ';\nif (hour < 12) greeting += 'morning';\nelse if (hour < 17) greeting += 'afternoon';\nelse greeting += 'evening';\n\nconst response = {\n  message: `${greeting}! Thank you for calling ${callLog.practice_name}. I'm ${callLog.agent_name}, your AI assistant. How may I help you today?`,\n  context: context,\n  log_entry: callLog\n};\n\nreturn [response];"
+      },
+      "id": "bf526e42-22d3-4d68-9018-6a8e7f021037",
+      "name": "Handle Call Started",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Call Ended Event Handler\nconst callData = items[0].json;\n\n// Calculate call duration\nconst duration = callData.duration_seconds || 0;\nconst callEndLog = {\n  call_id: callData.call_id,\n  end_time: new Date().toISOString(),\n  duration: duration,\n  outcome: callData.outcome || 'completed',\n  appointment_booked: callData.appointment_booked || false,\n  patient_type: callData.is_new_patient ? 'new' : 'existing'\n};\n\n// Update analytics\nconst analytics = {\n  total_calls_today: $node[\"Global Data\"].json.total_calls_today + 1 || 1,\n  avg_call_duration: duration,\n  conversion_rate: callData.appointment_booked ? 1 : 0\n};\n\nreturn [{\n  log: callEndLog,\n  analytics: analytics,\n  message: 'Call ended successfully'\n}];"
+      },
+      "id": "e76b06f7-e57b-46cc-8d7c-24bfaf1287ed",
+      "name": "Handle Call Ended",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        400,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Appointment Availability Checker\nconst request = items[0].json;\nconst requestedDate = request.date || new Date().toISOString().split('T')[0];\nconst requestedService = request.service || 'cleaning';\nconst isNewPatient = request.is_new_patient || false;\n\n// Service duration mapping (in minutes)\nconst serviceDurations = {\n  'cleaning': isNewPatient ? 90 : 60,\n  'filling': 45,\n  'crown': 90,\n  'root_canal': 120,\n  'extraction': 30,\n  'consultation': 30,\n  'emergency': 30\n};\n\nconst duration = serviceDurations[requestedService.toLowerCase()] || 60;\n\n// Generate available time slots (Tier 1: Business hours only)\nconst availableSlots = [];\nconst startHour = 9; // 9 AM\nconst endHour = 17; // 5 PM\nconst currentHour = new Date().getHours();\nconst isToday = requestedDate === new Date().toISOString().split('T')[0];\n\n// Generate 3 available slots\nfor (let hour = startHour; hour < endHour && availableSlots.length < 3; hour++) {\n  // Skip past times if requesting today\n  if (isToday && hour <= currentHour + 1) continue;\n  \n  // Check for 30-minute intervals\n  for (let minutes of [0, 30]) {\n    if (availableSlots.length >= 3) break;\n    \n    const slotTime = `${hour.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;\n    \n    // Simulate checking against existing appointments\n    // In production, this would query the actual calendar/database\n    const isAvailable = Math.random() > 0.3; // 70% chance of availability\n    \n    if (isAvailable) {\n      availableSlots.push({\n        date: requestedDate,\n        time: slotTime,\n        duration: duration,\n        service: requestedService,\n        provider: 'Dr. Smith' // Tier 1: Single provider\n      });\n    }\n  }\n}\n\n// Format response for Retell\nif (availableSlots.length > 0) {\n  const slotDescriptions = availableSlots.map(slot => \n    `${slot.time} for ${slot.duration} minutes`\n  ).join(', ');\n  \n  return [{\n    available: true,\n    slots: availableSlots,\n    message: `I have the following times available on ${requestedDate}: ${slotDescriptions}. Which would work best for you?`,\n    requires_confirmation: true\n  }];\n} else {\n  return [{\n    available: false,\n    message: `I apologize, but we don't have any openings on ${requestedDate}. Would you like me to check another day?`,\n    alternative_dates: [\n      new Date(Date.now() + 86400000).toISOString().split('T')[0],\n      new Date(Date.now() + 172800000).toISOString().split('T')[0]\n    ]\n  }];\n}"
+      },
+      "id": "e421115b-faf8-4f30-9717-56f0d4d10c08",
+      "name": "Check Appointment Availability",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        400,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Patient Verification Handler\nconst request = items[0].json;\nconst { first_name, last_name, date_of_birth, phone_number } = request;\n\n// Validate required fields\nif (!first_name || !last_name || !date_of_birth) {\n  return [{\n    verified: false,\n    message: \"I need your first name, last name, and date of birth to verify your records. Can you please provide those?\",\n    missing_fields: [\n      !first_name && 'first_name',\n      !last_name && 'last_name',\n      !date_of_birth && 'date_of_birth'\n    ].filter(Boolean)\n  }];\n}\n\n// Simulate patient database lookup\n// In production, this would query Open Dental or practice management system\nconst mockPatientDatabase = [\n  {\n    id: 'PAT001',\n    first_name: 'John',\n    last_name: 'Smith',\n    dob: '1985-01-15',\n    phone: '555-123-4567',\n    insurance: 'Delta Dental',\n    last_visit: '2024-06-15',\n    balance: 0\n  },\n  {\n    id: 'PAT002',\n    first_name: 'Mary',\n    last_name: 'Johnson',\n    dob: '1990-03-22',\n    phone: '555-987-6543',\n    insurance: 'Cigna',\n    last_visit: '2024-08-01',\n    balance: 125.00\n  }\n];\n\n// Search for patient\nconst patient = mockPatientDatabase.find(p => \n  p.first_name.toLowerCase() === first_name.toLowerCase() &&\n  p.last_name.toLowerCase() === last_name.toLowerCase() &&\n  p.dob === date_of_birth\n);\n\nif (patient) {\n  // Patient found - return verified status\n  let message = `Thank you, ${patient.first_name}. I've found your records.`;\n  \n  // Add balance notification if applicable\n  if (patient.balance > 0) {\n    message += ` I see you have an outstanding balance of $${patient.balance.toFixed(2)}.`;\n  }\n  \n  return [{\n    verified: true,\n    patient_id: patient.id,\n    patient_data: {\n      name: `${patient.first_name} ${patient.last_name}`,\n      insurance: patient.insurance,\n      last_visit: patient.last_visit,\n      balance: patient.balance\n    },\n    message: message\n  }];\n} else {\n  // Patient not found - offer to create new patient\n  return [{\n    verified: false,\n    is_new_patient: true,\n    message: \"I couldn't find your records in our system. Would you like to register as a new patient?\",\n    collected_data: {\n      first_name,\n      last_name,\n      date_of_birth,\n      phone_number\n    }\n  }];\n}"
+      },
+      "id": "520b5010-2e05-4be5-9d79-bee6f21b92a7",
+      "name": "Verify Patient Identity",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        400,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Booking Confirmation Handler\nconst request = items[0].json;\nconst {\n  patient_id,\n  patient_name,\n  appointment_date,\n  appointment_time,\n  service,\n  duration,\n  provider,\n  phone_number,\n  email,\n  is_new_patient\n} = request;\n\n// Validate required booking information\nif (!appointment_date || !appointment_time || !service) {\n  return [{\n    success: false,\n    message: \"I need the appointment date, time, and service type to complete your booking.\",\n    missing_info: true\n  }];\n}\n\n// Create appointment record\nconst appointmentId = 'APT' + Date.now().toString().slice(-6);\nconst appointment = {\n  id: appointmentId,\n  patient_id: patient_id || 'NEW',\n  patient_name: patient_name,\n  date: appointment_date,\n  time: appointment_time,\n  service: service,\n  duration: duration || 60,\n  provider: provider || 'Dr. Smith',\n  status: 'confirmed',\n  created_at: new Date().toISOString(),\n  is_new_patient: is_new_patient || false\n};\n\n// Format confirmation message\nconst serviceNames = {\n  'cleaning': 'teeth cleaning',\n  'filling': 'filling',\n  'crown': 'crown procedure',\n  'root_canal': 'root canal',\n  'extraction': 'tooth extraction',\n  'consultation': 'consultation',\n  'emergency': 'emergency appointment'\n};\n\nconst serviceName = serviceNames[service.toLowerCase()] || service;\nconst appointmentDateTime = `${appointment_date} at ${appointment_time}`;\n\nlet confirmationMessage = `Perfect! I've scheduled your ${serviceName} for ${appointmentDateTime} with ${appointment.provider}.`;\n\n// Add new patient instructions\nif (is_new_patient) {\n  confirmationMessage += \" Since you're a new patient, please arrive 15 minutes early to complete paperwork. Please bring your ID and insurance card.\";\n} else {\n  confirmationMessage += \" Please arrive 5 minutes before your appointment time.\";\n}\n\n// Add reminder about confirmation\nconfirmationMessage += \" You'll receive a confirmation text shortly. Is there anything else I can help you with today?\";\n\n// Prepare data for confirmation notifications\nconst notificationData = {\n  appointment_id: appointmentId,\n  patient_phone: phone_number,\n  patient_email: email,\n  appointment_details: appointment,\n  send_sms: true,\n  send_email: !!email\n};\n\nreturn [{\n  success: true,\n  appointment_id: appointmentId,\n  appointment: appointment,\n  message: confirmationMessage,\n  notification_data: notificationData,\n  next_steps: [\n    'SMS confirmation will be sent',\n    email ? 'Email confirmation will be sent' : null,\n    'Add to calendar',\n    'Update patient record'\n  ].filter(Boolean)\n}];"
+      },
+      "id": "6210ab54-5f0a-4075-be6c-b05605c0a6aa",
+      "name": "Confirm Appointment Booking",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        400,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Knowledge Base Query Handler\nconst request = items[0].json;\nconst query = request.query || request.question || '';\nconst category = request.category || 'general';\n\n// Tier 1 Knowledge Base - Basic Information Only\nconst knowledgeBase = {\n  services: {\n    'cleaning': {\n      name: 'Teeth Cleaning',\n      description: 'Professional dental cleaning and examination',\n      duration: '60 minutes',\n      price_range: '$75-150',\n      frequency: 'Recommended every 6 months'\n    },\n    'filling': {\n      name: 'Dental Filling',\n      description: 'Repair of tooth decay or cavities',\n      duration: '30-45 minutes',\n      price_range: '$150-300',\n      notes: 'Price varies by material type'\n    },\n    'crown': {\n      name: 'Dental Crown',\n      description: 'Cap to restore damaged tooth',\n      duration: '90 minutes',\n      price_range: '$800-1500',\n      visits: 'Usually requires 2 visits'\n    },\n    'root_canal': {\n      name: 'Root Canal',\n      description: 'Treatment for infected tooth pulp',\n      duration: '90-120 minutes',\n      price_range: '$700-1200',\n      notes: 'May require crown after procedure'\n    }\n  },\n  insurance: {\n    accepted: ['Delta Dental', 'Cigna', 'Aetna', 'MetLife', 'Guardian'],\n    coverage: {\n      'preventive': 'Usually 100% covered',\n      'basic': 'Usually 70-80% covered',\n      'major': 'Usually 50% covered'\n    },\n    notes: 'Coverage varies by plan. We can verify your benefits before your appointment.'\n  },\n  office_info: {\n    hours: {\n      'monday-friday': '8:00 AM - 5:00 PM',\n      'saturday': 'Closed',\n      'sunday': 'Closed'\n    },\n    location: '123 Main Street, Anytown, ST 12345',\n    parking: 'Free parking available',\n    payment: 'We accept cash, credit cards, and CareCredit'\n  },\n  faqs: [\n    {\n      question: 'Do you see children?',\n      answer: 'Yes, we provide dental care for patients of all ages.'\n    },\n    {\n      question: 'What should I bring to my first appointment?',\n      answer: 'Please bring your ID, insurance card, and list of current medications.'\n    },\n    {\n      question: 'Do you offer payment plans?',\n      answer: 'Yes, we offer CareCredit and in-house payment plans for qualifying patients.'\n    },\n    {\n      question: 'What if I have dental anxiety?',\n      answer: 'We understand dental anxiety is common. Please let us know so we can make you more comfortable.'\n    }\n  ]\n};\n\n// Simple keyword matching for queries\nconst queryLower = query.toLowerCase();\nlet response = '';\nlet foundInfo = false;\n\n// Check for service-related queries\nif (queryLower.includes('service') || queryLower.includes('offer') || queryLower.includes('provide')) {\n  const serviceList = Object.keys(knowledgeBase.services).map(s => \n    knowledgeBase.services[s].name\n  ).join(', ');\n  response = `We offer the following services: ${serviceList}. Would you like details about any specific service?`;\n  foundInfo = true;\n}\n// Check for insurance queries\nelse if (queryLower.includes('insurance') || queryLower.includes('accept')) {\n  response = `We accept ${knowledgeBase.insurance.accepted.join(', ')}. ${knowledgeBase.insurance.notes}`;\n  foundInfo = true;\n}\n// Check for hours/schedule queries\nelse if (queryLower.includes('hours') || queryLower.includes('open') || queryLower.includes('schedule')) {\n  response = `Our office hours are Monday through Friday, ${knowledgeBase.office_info.hours['monday-friday']}. We're closed on weekends.`;\n  foundInfo = true;\n}\n// Check for location queries\nelse if (queryLower.includes('location') || queryLower.includes('address') || queryLower.includes('where')) {\n  response = `We're located at ${knowledgeBase.office_info.location}. We have free parking available.`;\n  foundInfo = true;\n}\n// Check for price/cost queries\nelse if (queryLower.includes('price') || queryLower.includes('cost') || queryLower.includes('much')) {\n  response = 'Pricing varies by procedure. For example, cleanings range from $75-150, while fillings are $150-300. We can provide a specific estimate after examination.';\n  foundInfo = true;\n}\n// Check specific services\nelse {\n  for (const [key, service] of Object.entries(knowledgeBase.services)) {\n    if (queryLower.includes(key)) {\n      response = `${service.name}: ${service.description}. It typically takes ${service.duration} and costs ${service.price_range}. ${service.notes || ''}`;\n      foundInfo = true;\n      break;\n    }\n  }\n}\n\n// Check FAQs if no specific match found\nif (!foundInfo) {\n  const matchingFaq = knowledgeBase.faqs.find(faq => \n    queryLower.includes(faq.question.toLowerCase().split(' ')[0]) ||\n    faq.question.toLowerCase().includes(queryLower.split(' ')[0])\n  );\n  \n  if (matchingFaq) {\n    response = matchingFaq.answer;\n    foundInfo = true;\n  }\n}\n\n// Default response if nothing found\nif (!foundInfo) {\n  response = \"I'd be happy to help you with that information. Could you please be more specific about what you'd like to know? You can ask about our services, insurance, office hours, or pricing.\";\n}\n\nreturn [{\n  query: query,\n  response: response,\n  found: foundInfo,\n  category: category\n}];"
+      },
+      "id": "1ff85d04-4c41-4730-9196-1b77f9c2c765",
+      "name": "Query Knowledge Base",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        400,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Emergency Triage Handler\nconst request = items[0].json;\nconst { symptoms, pain_level, duration, patient_id } = request;\n\n// Parse pain level (1-10 scale)\nconst painScore = parseInt(pain_level) || 0;\n\n// Analyze symptoms for emergency indicators\nconst emergencyKeywords = [\n  'swelling', 'fever', 'bleeding', 'trauma', 'accident', \n  'infection', 'abscess', 'can\\'t eat', 'can\\'t sleep'\n];\n\nconst hasEmergencySymptoms = symptoms ? \n  emergencyKeywords.some(keyword => \n    symptoms.toLowerCase().includes(keyword)\n  ) : false;\n\n// Determine triage level\nlet triageLevel = 'routine';\nlet responseAction = '';\nlet message = '';\n\nif (painScore >= 8 || hasEmergencySymptoms) {\n  // HIGH PRIORITY - Immediate attention needed\n  triageLevel = 'emergency';\n  responseAction = 'transfer_to_emergency';\n  message = \"I understand you're in severe pain. This requires immediate attention. I'm going to transfer you to our emergency line right away. Please stay on the line.\";\n  \n} else if (painScore >= 5 && painScore <= 7) {\n  // MODERATE PRIORITY - Same day if possible\n  triageLevel = 'urgent';\n  responseAction = 'same_day_appointment';\n  message = \"I understand you're experiencing significant discomfort. Let me check for our earliest available appointment today. We'll try to see you as soon as possible.\";\n  \n} else if (painScore >= 1 && painScore <= 4) {\n  // LOW PRIORITY - Next available appointment\n  triageLevel = 'routine';\n  responseAction = 'next_available';\n  message = \"I understand you're experiencing some discomfort. Let me schedule you for our next available appointment. In the meantime, you can take over-the-counter pain medication as directed.\";\n  \n} else {\n  // NO PAIN - Information gathering\n  triageLevel = 'information';\n  responseAction = 'gather_info';\n  message = \"I'd like to understand your symptoms better. Can you describe what you're experiencing? On a scale of 1 to 10, what would you rate your pain level?\";\n}\n\n// Add self-care instructions for non-emergency cases\nlet selfCareInstructions = [];\nif (triageLevel !== 'emergency') {\n  selfCareInstructions = [\n    'Rinse with warm salt water',\n    'Apply cold compress to reduce swelling',\n    'Take over-the-counter pain medication as directed',\n    'Avoid extremely hot or cold foods',\n    'Keep the area clean'\n  ];\n}\n\n// Log triage decision\nconst triageLog = {\n  timestamp: new Date().toISOString(),\n  patient_id: patient_id,\n  symptoms: symptoms,\n  pain_level: painScore,\n  triage_level: triageLevel,\n  action_taken: responseAction\n};\n\nreturn [{\n  triage_level: triageLevel,\n  pain_score: painScore,\n  action: responseAction,\n  message: message,\n  self_care: selfCareInstructions,\n  requires_followup: triageLevel !== 'information',\n  log: triageLog,\n  next_steps: triageLevel === 'emergency' ? \n    ['Transfer to emergency line', 'Log emergency case'] :\n    ['Check appointment availability', 'Schedule appointment', 'Send care instructions']\n}];"
+      },
+      "id": "31dd9cc8-0167-4844-a751-21baccbfaab2",
+      "name": "Emergency Triage Handler",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        400,
+        608
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Response Formatter for Retell AI\nconst inputData = items[0].json;\n\n// Standardize response format for Retell AI\nconst response = {\n  success: true,\n  timestamp: new Date().toISOString(),\n  data: inputData,\n  webhook_response: {\n    message: inputData.message || '',\n    require_action: inputData.requires_confirmation || inputData.requires_followup || false,\n    context_update: inputData.context || {},\n    next_prompt: inputData.next_prompt || null\n  }\n};\n\n// Add specific formatting based on event type\nif (inputData.available !== undefined) {\n  // Appointment availability response\n  response.webhook_response.options = inputData.slots || [];\n  response.webhook_response.type = 'appointment_options';\n} else if (inputData.verified !== undefined) {\n  // Patient verification response\n  response.webhook_response.type = 'verification_result';\n  response.webhook_response.verified = inputData.verified;\n} else if (inputData.triage_level) {\n  // Emergency triage response\n  response.webhook_response.type = 'triage_result';\n  response.webhook_response.priority = inputData.triage_level;\n} else if (inputData.appointment_id) {\n  // Booking confirmation response\n  response.webhook_response.type = 'booking_confirmation';\n  response.webhook_response.confirmation_number = inputData.appointment_id;\n}\n\n// Ensure HIPAA compliance - remove any sensitive data from logs\nif (response.data.patient_data) {\n  response.data.patient_data = {\n    ...response.data.patient_data,\n    // Mask sensitive information\n    ssn: undefined,\n    full_dob: undefined,\n    medical_history: undefined\n  };\n}\n\nreturn [response];"
+      },
+      "id": "4c27eae2-d7df-4b55-966c-edc976f4dd87",
+      "name": "Format Response for Retell",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        608,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "send-confirmation",
+        "options": {}
+      },
+      "id": "a2afba2f-dffe-434c-9f57-6cc1bc6a6469",
+      "name": "Send Confirmation Notifications",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        608,
+        512
+      ],
+      "webhookId": "5b00c0a2-2a01-4c08-b9db-dc5ff396e61e"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "options": {}
+      },
+      "id": "2fc2bd96-4369-41b0-8f1c-ededb2a2289e",
+      "name": "Send SMS Confirmation",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        800,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Global Configuration and Data Store\nreturn [{\n  practice_name: process.env.PRACTICE_NAME || 'Smile Dental Practice',\n  practice_phone: process.env.PRACTICE_PHONE || '555-0100',\n  practice_address: process.env.PRACTICE_ADDRESS || '123 Main St, Anytown, ST 12345',\n  business_hours: {\n    monday: { open: '08:00', close: '17:00' },\n    tuesday: { open: '08:00', close: '17:00' },\n    wednesday: { open: '08:00', close: '17:00' },\n    thursday: { open: '08:00', close: '17:00' },\n    friday: { open: '08:00', close: '17:00' },\n    saturday: { open: 'closed', close: 'closed' },\n    sunday: { open: 'closed', close: 'closed' }\n  },\n  tier_limits: {\n    tier: 1,\n    max_minutes: 1500,\n    max_providers: 1,\n    scheduling_days: 7,\n    languages: ['en-US'],\n    features: [\n      'appointment_booking',\n      'basic_triage',\n      'patient_verification',\n      'sms_confirmations'\n    ],\n    disabled_features: [\n      'multi_location',\n      'advanced_analytics',\n      'custom_integrations',\n      'knowledge_updates'\n    ]\n  },\n  emergency_phone: process.env.EMERGENCY_PHONE || '555-0911',\n  total_calls_today: 0,\n  compliance: {\n    hipaa_compliant: true,\n    data_retention_days: 90,\n    encryption_enabled: true,\n    audit_logging: true\n  }\n}];"
+      },
+      "id": "0d68008c-b338-424a-8359-4c9fda02b12a",
+      "name": "Global Data",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.retellai.com/call-response",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "call_id",
+              "value": "={{$json.webhook_response.call_id}}"
+            },
+            {
+              "name": "message",
+              "value": "={{$json.webhook_response.message}}"
+            },
+            {
+              "name": "context",
+              "value": "={{$json.webhook_response.context_update}}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "aaf26fb4-d456-4d32-b3cf-798896330de1",
+      "name": "Respond to Retell",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        800,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Error Handler and Fallback\nconst error = items[0].json.error || items[0].error;\nconst context = items[0].json.context || {};\n\n// Log error for debugging\nconsole.error('Workflow Error:', error);\n\n// Determine appropriate fallback response\nlet fallbackMessage = \"I apologize, but I'm having trouble processing that request. \";\n\nif (error.message && error.message.includes('timeout')) {\n  fallbackMessage += \"Our system is taking longer than expected. Can I have someone call you back shortly?\";\n} else if (error.message && error.message.includes('verification')) {\n  fallbackMessage += \"I couldn't verify your information. Could you please repeat your details?\";\n} else {\n  fallbackMessage += \"Would you like me to transfer you to our office staff for assistance?\";\n}\n\n// Return fallback response\nreturn [{\n  success: false,\n  error: error.message || 'Unknown error',\n  webhook_response: {\n    message: fallbackMessage,\n    require_action: true,\n    type: 'error_fallback',\n    offer_transfer: true\n  },\n  timestamp: new Date().toISOString()\n}];"
+      },
+      "id": "22d98608-5bce-492f-b2f0-9e511862ac1b",
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        608,
+        704
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Retell Webhook Receiver": {
+      "main": [
+        [
+          {
+            "node": "Route Event Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Event Type": {
+      "main": [
+        [
+          {
+            "node": "Handle Call Started",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle Call Ended",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check Appointment Availability",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Verify Patient Identity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle Call Started": {
+      "main": [
+        [
+          {
+            "node": "Format Response for Retell",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle Call Ended": {
+      "main": [
+        [
+          {
+            "node": "Format Response for Retell",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Appointment Availability": {
+      "main": [
+        [
+          {
+            "node": "Format Response for Retell",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Patient Identity": {
+      "main": [
+        [
+          {
+            "node": "Format Response for Retell",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirm Appointment Booking": {
+      "main": [
+        [
+          {
+            "node": "Format Response for Retell",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send SMS Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query Knowledge Base": {
+      "main": [
+        [
+          {
+            "node": "Format Response for Retell",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Emergency Triage Handler": {
+      "main": [
+        [
+          {
+            "node": "Format Response for Retell",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Response for Retell": {
+      "main": [
+        [
+          {
+            "node": "Respond to Retell",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Handler": {
+      "main": [
+        [
+          {
+            "node": "Respond to Retell",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "702ba92b-b948-4024-8c51-3e4c7b21957a",
+  "meta": {
+    "instanceId": "3dc36c8c2bbbff78d4616d41aec36771000be1a9f00eb913940016bec2bab28b"
+  },
+  "id": "EYjkIsj50ZU0O6RL",
+  "tags": [
+    {
+      "name": "AlexUrsu",
+      "id": "Gd7neBEnGP86j3t9",
+      "updatedAt": "2025-11-23T13:10:13.067Z",
+      "createdAt": "2025-11-23T13:10:13.067Z"
+    },
+    {
+      "updatedAt": "2025-11-23T13:09:14.395Z",
+      "createdAt": "2025-11-23T13:09:14.395Z",
+      "id": "KguWlO3lNP3ySDFx",
+      "name": "dental"
+    },
+    {
+      "updatedAt": "2025-11-23T13:09:14.409Z",
+      "createdAt": "2025-11-23T13:09:14.409Z",
+      "id": "m6VhthCKGshcZNIC",
+      "name": "receptionist"
+    },
+    {
+      "updatedAt": "2025-11-23T13:09:14.379Z",
+      "createdAt": "2025-11-23T13:09:14.379Z",
+      "id": "r3biN4w2so1VPNLZ",
+      "name": "healthcare"
+    }
+  ]
+}
